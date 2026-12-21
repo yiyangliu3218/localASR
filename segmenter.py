@@ -88,7 +88,8 @@ class _SileroVad:
 
     def pop_segment(self):
         front = self._vad.front
-        start, n = int(front.start), len(front.samples)
+        samples = np.array(front.samples, dtype=np.float32)  # copy before pop() frees it
+        start, n = int(front.start), len(samples)
         self._vad.pop()
         if len(self._raw) > 1:
             self._raw = [np.concatenate(self._raw)]
@@ -96,7 +97,7 @@ class _SileroVad:
         lo = max(self._last_end, start - self._pre, 0)
         hi = min(start + n + self._post, self._raw_len)
         if hi - lo < n:  # bookkeeping mismatch: fall back to what the VAD gave us
-            return np.array(front.samples, dtype=np.float32)
+            return samples
         self._last_end = hi
         return raw[lo:hi].copy()
 

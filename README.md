@@ -135,13 +135,18 @@ Chinese-accented English with hesitation pauses, Chinese, mixed):
 .venv/bin/python bench/bench.py               # NOISE_SNR=5 to add noise, VERBOSE=1 for outputs
 ```
 
-Error rate (CER for Chinese, WER for English), with 5 dB background noise:
+Error rate (CER for Chinese, WER for English) with 5 dB background noise: mean of three
+fixed noise seeds (`NOISE_SEED=0`, `1`, `2`), the same noise for every pipeline, with the
+range over the seeds in brackets:
 
 | Pipeline | All | Accented English | Mixed | Release → text |
 |---|---|---|---|---|
-| v0.1: SenseVoice, each pause recognized separately | 6.7% | 5.4% | 17.0% | 0.10 s |
-| SenseVoice, ~10 s blocks + onset fix | 2.7% | 2.7% | 14.9% | 0.10 s |
-| **Qwen3-ASR, ~10 s blocks + onset fix (default)** | **0.7%** | **0.7%** | **4.3%** | 0.6 s |
+| v0.1: SenseVoice, each pause recognized separately | 4.5% (3.0–5.7) | 3.8% (0.7–7.4) | 12.1% (8.5–14.9) | 0.1 s |
+| SenseVoice, ~10 s blocks + onset fix | 2.1% (1.7–2.5) | 1.4% (0.7–2.0) | 12.0% (10.6–14.9) | 0.1 s |
+| **Qwen3-ASR, ~10 s blocks + onset fix (default)** | **0.9% (0.2–1.7)** | **0.7% (0.0–1.4)** | **4.9% (2.1–10.6)** | 0.6 s |
+
+The set is small (27 clips, only 3 of them mixed), so read these as a direction, not as
+precise figures.
 
 TTS is much cleaner than a real voice, so real-world error rates are higher; with
 `SAVE_RECORDINGS = True` you can add your own clips to `bench/data/refs.tsv`.

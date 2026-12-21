@@ -4,6 +4,7 @@
     .venv/bin/python bench/bench.py                 # all pipelines whose models exist
     .venv/bin/python bench/bench.py qwen3 sv        # just these
     VERBOSE=1 ... / NOISE_SNR=5 ...                 # print every result / add noise
+    NOISE_SEED=1 ...                                # a different, repeatable noise
 
 Error rate = edit distance over tokens, where a token is one Chinese character or
 one Latin word (lower-cased, punctuation dropped), i.e. CER for Chinese, WER for
@@ -14,6 +15,7 @@ import re
 import sys
 import time
 import wave
+import zlib
 
 import numpy as np
 
@@ -57,7 +59,9 @@ def load(path):
     audio = np.concatenate([pad, audio, pad])
     snr = os.environ.get("NOISE_SNR")  # e.g. NOISE_SNR=5: add pink-ish noise at 5 dB SNR
     if snr:
-        rng = np.random.default_rng(abs(hash(path)) % 2**32)
+        # Same noise on every run and for every engine (hash() is salted per process)
+        seed = int(os.environ.get("NOISE_SEED", "0"))
+        rng = np.random.default_rng([seed, zlib.crc32(os.path.basename(path).encode())])
         white = rng.normal(0, 1, len(audio) + 64).astype(np.float32)
         noise = np.convolve(white, np.ones(64) / 8, "valid")[: len(audio)]
         sig = np.sqrt(np.mean(audio[audio != 0] ** 2))
