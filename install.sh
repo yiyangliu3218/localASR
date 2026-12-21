@@ -80,15 +80,11 @@ fi
 say "Installing dependencies"
 "$UV" pip install --quiet --python .venv/bin/python -e ".$EXTRAS"
 
-# ---- 4. Speech model (~1 GB download, ~1.1 GB on disk) ----------------------
+# ---- 4. Speech model (~0.9 GB download, one time) ----------------------------
 if [ "${LOCALASR_SKIP_MODELS:-0}" != "1" ]; then
-  say "Downloading the speech model (one time, ~1 GB)"
-  .venv/bin/python -c '
-import config, model_download as m
-if config.ENGINE == "sensevoice":
-    m.ensure_model_dir(config.MODELS_DIR, m.SENSEVOICE)
-m.ensure_file(config.MODELS_DIR, m.SILERO_VAD)
-' || echo "Model download failed; it will be retried when the app starts."
+  say "Downloading the speech model (one time, ~0.9 GB)"
+  .venv/bin/python -c 'import config, model_download as m; m.ensure_engine_models(config)' \
+    || echo "Model download failed; it will be retried when the app starts."
 fi
 
 # ---- 5. `localasr` command --------------------------------------------------

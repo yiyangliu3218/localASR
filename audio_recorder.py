@@ -52,19 +52,36 @@ class AudioRecorder:
             self.level = 0.0
             self._recording = True
         try:
-            self._stream = sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=CHANNELS,
-                dtype="float32",
-                blocksize=int(SAMPLE_RATE * 0.05),  # 50 ms blocks -> low segmentation lag
-                callback=self._callback,
-            )
-            self._stream.start()
+            try:
+                self._stream = self._open_stream()
+            except Exception as exc:
+                # PortAudio caches the device list from when it started, so after the
+                # default mic changes (AirPods connect / disconnect, a USB mic, ...) it
+                # fails with "Internal PortAudio error -9986". Re-scan and try again.
+                print(f"[audio] opening the mic failed ({exc}); re-scanning devices", flush=True)
+                sd._terminate()
+                sd._initialize()
+                self._stream = self._open_stream()
         except Exception:
             with self._lock:
                 self._recording = False
             self._stream = None
             raise
+
+    def _open_stream(self):
+        stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="float32",
+            blocksize=int(SAMPLE_RATE * 0.05),  # 50 ms blocks -> low segmentation lag
+            callback=self._callback,
+        )
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
+        return stream
 
     def stop(self) -> np.ndarray:
         with self._lock:

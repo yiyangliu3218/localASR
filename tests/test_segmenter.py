@@ -45,7 +45,7 @@ def test_phrases_are_transcribed_while_still_recording():
         started.set()
         return f"p{len(seg)}"
 
-    s = sg.DictationSession(transcribe, vad=ListVad(1000))
+    s = sg.DictationSession(transcribe, vad=ListVad(1000), block_seconds=0)
     for _ in range(12):
         s.feed(np.ones(100, dtype=np.float32))
     assert started.wait(2), "first phrase should be decoded before release"
@@ -65,10 +65,56 @@ def test_no_vad_fallback_is_one_batch():
 
 def test_on_phrase_called_in_order():
     got = []
-    s = sg.DictationSession(lambda a: str(len(a)), vad=ListVad(200), on_phrase=got.append)
+    s = sg.DictationSession(lambda a: str(len(a)), vad=ListVad(200), on_phrase=got.append,
+                            block_seconds=0)
     s.feed(np.ones(500, dtype=np.float32))
     s.finish(5)
     assert got == ["200", "200", "100"]
+
+
+def test_segments_are_grouped_into_blocks_for_context():
+    seen = []
+    # 100 samples/s: blocks of >= 10 s = 1000 samples, gap 0.2 s = 20 samples
+    s = sg.DictationSession(lambda a: seen.append(len(a)) or "x", vad=ListVad(400),
+                            block_seconds=10, sample_rate=100)
+    s.feed(np.ones(2000, dtype=np.float32))
+    assert s.finish(5) == "x x"
+    # 400+20+400+20+400 = 1240 >= 1000 -> cut at the pause; the rest is the last block
+    assert seen == [1240, 400 + 20 + 400]
+    assert s.blocks == 2 and s.segments == 5
+
+
+def test_block_is_glued_with_short_silence():
+    got = []
+    s = sg.DictationSession(lambda a: got.append(a.copy()) or "x", vad=ListVad(50),
+                            block_seconds=10, sample_rate=100)
+    s.feed(np.ones(100, dtype=np.float32))
+    s.finish(5)
+    (block,) = got
+    assert len(block) == 50 + 20 + 50
+    assert not block[50:70].any() and block[:50].all() and block[70:].all()
+
+
+def test_block_never_exceeds_twice_the_target():
+    seen = []
+    s = sg.DictationSession(lambda a: seen.append(len(a)) or "x", vad=ListVad(900),
+                            block_seconds=10, sample_rate=100)
+    s.feed(np.ones(2700, dtype=np.float32))
+    s.finish(5)
+    assert max(seen) <= 2000
+
+
+def test_recordings_kept_only_when_enabled(monkeypatch):
+    import config
+    s = sg.DictationSession(lambda a: "x", vad=None)
+    s.feed(np.ones(10, dtype=np.float32))
+    s.finish(5)
+    assert s.recorded is None
+    monkeypatch.setattr(config, "SAVE_RECORDINGS", True)
+    s = sg.DictationSession(lambda a: "x", vad=None)
+    s.feed(np.ones(10, dtype=np.float32))
+    s.finish(5)
+    assert sum(len(c) for c in s.recorded) == 10
 
 
 def test_errors_surface_from_finish_not_swallowed():
@@ -109,4 +155,21 @@ def test_real_vad_splits_at_pauses():
     # Silero may or may not consider a synthetic tone speech; the invariant we
     # rely on is: never more phrases than bursts, never audio from the silence.
     assert len(segs) <= 2
-    assert sum(segs) <= 2.5 * sr
+    assert sum(segs) <= 2.8 * sr  # speech + pre/post roll + glue gap, never the 1 s pause
+
+
+@pytest.mark.skipif(not os.path.exists(VAD_PATH), reason="silero_vad.onnx not downloaded")
+def test_real_vad_keeps_word_onsets():
+    """The VAD fires a little after speech starts; the pre-roll must put that back."""
+    sr = 16000
+    rng = np.random.default_rng(1)
+    t = np.arange(2 * sr) / sr
+    voiced = (0.3 * np.sin(2 * np.pi * 180 * t) * (1 + rng.normal(0, 0.1, len(t)))).astype(np.float32)
+    audio = np.concatenate([np.zeros(sr, np.float32), voiced, np.zeros(sr, np.float32)])
+    got = []
+    s = sg.DictationSession(lambda a: got.append(a) or "x", vad=sg._SileroVad(VAD_PATH, sr))
+    for i in range(0, len(audio), 1600):
+        s.feed(audio[i:i + 1600])
+    s.finish(10)
+    if got:  # Silero may reject a synthetic tone entirely
+        assert len(got[0]) >= len(voiced)
