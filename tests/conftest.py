@@ -9,6 +9,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+os.environ["LOCALASR_NO_SETTINGS"] = "1"  # the user's menu choices must not leak into tests
 
 
 def _fake(name, **attrs):

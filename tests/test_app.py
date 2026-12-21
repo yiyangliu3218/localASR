@@ -204,3 +204,33 @@ def test_listener_restarts_once_permission_is_granted(app, monkeypatch):
     app._on_permission_tick(timer)
     app.listener.start.assert_called_once()
     timer.stop.assert_called_once()
+
+
+def test_save_recording_writes_wav_and_text(tmp_path):
+    import wave
+
+    import numpy as np
+
+    import app
+
+    stem = app.save_recording([np.zeros(800, np.float32), np.ones(800, np.float32)], "你好 hello",
+                              directory=str(tmp_path))
+    with wave.open(stem + ".wav") as w:
+        assert w.getnframes() == 1600 and w.getframerate() == 16000
+    assert open(stem + ".txt", encoding="utf-8").read() == "你好 hello\n"
+
+
+def test_engine_choice_is_persisted(tmp_path, monkeypatch):
+    import json
+
+    import config
+
+    monkeypatch.setattr(config, "SETTINGS_PATH", str(tmp_path / "s.json"))
+    monkeypatch.setattr(config, "ENGINE", "qwen3-asr")
+    config.save_setting("ENGINE", "sensevoice")
+    assert config.ENGINE == "sensevoice"
+    assert json.load(open(tmp_path / "s.json"))["ENGINE"] == "sensevoice"
+    monkeypatch.delenv("LOCALASR_NO_SETTINGS")
+    monkeypatch.setattr(config, "ENGINE", "qwen3-asr")
+    config._load_settings()
+    assert config.ENGINE == "sensevoice"

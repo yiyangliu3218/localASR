@@ -4,6 +4,7 @@
 Backends expose ``transcribe(audio: float32 ndarray @16 kHz) -> str``. They are NOT
 thread-safe; the app funnels every call through a single worker thread.
 """
+import os
 import re
 
 import numpy as np
@@ -106,11 +107,12 @@ class SenseVoiceBackend:
     def __init__(self):
         import sherpa_onnx
 
-        from model_download import SENSEVOICE, ensure_model_dir
+        from model_download import ensure_model_dir
 
-        d = ensure_model_dir(config.MODELS_DIR, SENSEVOICE)
+        d = ensure_model_dir(config.MODELS_DIR, config.SENSEVOICE_MODEL)
+        model = "model.int8.onnx" if os.path.exists(f"{d}/model.int8.onnx") else "model.onnx"
         self._rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=f"{d}/model.int8.onnx",
+            model=f"{d}/{model}",
             tokens=f"{d}/tokens.txt",
             num_threads=config.NUM_THREADS,
             use_itn=True,  # punctuation + "九点" -> "9点"
@@ -122,6 +124,64 @@ class SenseVoiceBackend:
         s.accept_waveform(config.SAMPLE_RATE, audio)
         self._rec.decode_stream(s)
         return s.result.text
+
+
+def _hotwords():
+    """Custom vocabulary as hotwords for the LLM-based engines (biases decoding)."""
+    return ",".join(config.CUSTOM_VOCABULARY)
+
+
+class _SherpaBackend:
+    def transcribe(self, audio: np.ndarray) -> str:
+        s = self._rec.create_stream()
+        s.accept_waveform(config.SAMPLE_RATE, audio)
+        self._rec.decode_stream(s)
+        return s.result.text
+
+
+class Qwen3ASRBackend(_SherpaBackend):
+    """Qwen3-ASR-0.6B: audio encoder + small LLM decoder. Clearly more accurate than
+    SenseVoice on English and on accented / code-switched speech, at a few times the
+    compute (still well under a second for a typical sentence on Apple Silicon)."""
+
+    name = "qwen3-asr"
+
+    def __init__(self):
+        import sherpa_onnx
+
+        from model_download import ensure_model_dir
+
+        d = ensure_model_dir(config.MODELS_DIR, config.QWEN3_ASR_MODEL)
+        self._rec = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
+            conv_frontend=f"{d}/conv_frontend.onnx",
+            encoder=f"{d}/encoder.int8.onnx",
+            decoder=f"{d}/decoder.int8.onnx",
+            tokenizer=f"{d}/tokenizer",
+            num_threads=config.NUM_THREADS,
+            max_total_len=1024,  # audio + text tokens; ~40 s of speech fits
+            max_new_tokens=512,
+            hotwords=_hotwords(),
+        )
+
+
+class FunASRNanoBackend(_SherpaBackend):
+    name = "funasr-nano"
+
+    def __init__(self):
+        import sherpa_onnx
+
+        from model_download import ensure_model_dir
+
+        d = ensure_model_dir(config.MODELS_DIR, config.FUNASR_NANO_MODEL)
+        llm = next(f for f in os.listdir(d) if f.startswith("llm.") and f.endswith(".onnx"))
+        self._rec = sherpa_onnx.OfflineRecognizer.from_funasr_nano(
+            encoder_adaptor=f"{d}/encoder_adaptor.int8.onnx",
+            llm=f"{d}/{llm}",
+            embedding=f"{d}/embedding.int8.onnx",
+            tokenizer=f"{d}/Qwen3-0.6B",
+            num_threads=config.NUM_THREADS,
+            hotwords=_hotwords(),
+        )
 
 
 class MLXWhisperBackend:
@@ -150,7 +210,12 @@ class MLXWhisperBackend:
         return self._mlx.transcribe(audio, **self._kwargs)["text"]
 
 
-_BACKENDS = {"sensevoice": SenseVoiceBackend, "mlx-whisper": MLXWhisperBackend}
+_BACKENDS = {
+    "sensevoice": SenseVoiceBackend,
+    "qwen3-asr": Qwen3ASRBackend,
+    "funasr-nano": FunASRNanoBackend,
+    "mlx-whisper": MLXWhisperBackend,
+}
 
 
 class Transcriber:

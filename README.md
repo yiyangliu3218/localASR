@@ -5,12 +5,15 @@ typed at your cursor, in any app.
 
 - **Fully local**: speech never leaves your Mac; after the one-time model download it
   works without a network.
-- **Fast**: speech is transcribed phrase by phrase while you talk, so text appears
-  ~0.1–0.3 s after you release Fn, however long you spoke.
-- **Chinese + English**, including mixed (code-switched) speech, with punctuation.
-  Default engine: [SenseVoice-Small](https://github.com/FunAudioLLM/SenseVoice) via
-  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Optional: Whisper
-  large-v3-turbo on the Apple Silicon GPU.
+- **Accurate Chinese + English**, including accented English and mixed
+  (code-switched) speech, with punctuation. Default engine:
+  [Qwen3-ASR-0.6B](https://github.com/QwenLM/Qwen3-ASR) via
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); switch to
+  [SenseVoice-Small](https://github.com/FunAudioLLM/SenseVoice) from the menu for
+  maximum speed.
+- **Fast**: text appears ~0.5–1 s after you release Fn (SenseVoice: ~0.1 s). Long
+  dictations are recognized in ~10 s blocks while you are still talking, so the wait
+  doesn't grow with how long you spoke.
 
 ## Install
 
@@ -20,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/yiyangliu3218/localASR/main/install
 
 That's the whole setup. It installs into `~/localASR`, sets up its own Python 3.13
 (via [uv](https://github.com/astral-sh/uv), nothing touches your system Python),
-downloads the speech model (~1 GB, one time) and adds a `localasr` command.
+downloads the speech model (~0.9 GB, one time) and adds a `localasr` command.
 
 Requirements: a Mac, ideally Apple Silicon (developed and tested on M-series; the
 default engine should also run on Intel Macs but that is untested).
@@ -86,8 +89,10 @@ rm -rf ~/localASR ~/.cache/localasr ~/.local/bin/localasr
 Edit `~/localASR/config.py`, then quit and reopen LocalASR. The most useful options:
 
 ```python
-ENGINE = "sensevoice"          # or "mlx-whisper" (install with LOCALASR_WHISPER=1)
-CUSTOM_VOCABULARY = []         # names / jargon that keep getting misrecognized
+ENGINE = "qwen3-asr"           # or "sensevoice" (fastest) / "mlx-whisper"; also in the menu
+CUSTOM_VOCABULARY = []         # names / jargon that keep getting misrecognized (hotwords)
+FULL_CONTEXT_SECONDS = 10      # speech recognized per pass; more context = more accurate
+SAVE_RECORDINGS = False        # keep audio + text of each dictation for benchmarking
 OUTPUT_CHINESE = "simplified"  # "simplified" / "traditional" / "preserve"
 TYPE_WHILE_SPEAKING = False    # True = type each phrase while Fn is still held
 AUTO_TYPE = True               # False = only copy to the clipboard
@@ -104,7 +109,8 @@ LANGUAGE = None                # Whisper only: force "zh" or "en"
   press (under ~0.2 s) records nothing — hold Fn while you speak.
 - **Model download is slow or fails**: download these two files in a browser and put
   them, unextracted, in `~/.cache/localasr/models/`, then choose "Reload model":
-  - `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2`
+  - `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2`
+    (for SenseVoice: `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2`)
   - `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`
 
   Or set `LOCALASR_DOWNLOAD_BASE` to a mirror of that release URL. Behind a
@@ -118,6 +124,32 @@ LANGUAGE = None                # Whisper only: force "zh" or "en"
 uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/python -m pytest      # runs on any OS; macOS APIs are faked
 ```
+
+## Accuracy benchmark
+
+`bench/` compares engines on a small synthetic set (macOS `say`, native and
+Chinese-accented English with hesitation pauses, Chinese, mixed):
+
+```bash
+.venv/bin/python bench/make_testset.py
+.venv/bin/python bench/bench.py               # NOISE_SNR=5 to add noise, VERBOSE=1 for outputs
+```
+
+Error rate (CER for Chinese, WER for English) with 5 dB background noise: mean of three
+fixed noise seeds (`NOISE_SEED=0`, `1`, `2`), the same noise for every pipeline, with the
+range over the seeds in brackets:
+
+| Pipeline | All | Accented English | Mixed | Release → text |
+|---|---|---|---|---|
+| v0.1: SenseVoice, each pause recognized separately | 4.5% (3.0–5.7) | 3.8% (0.7–7.4) | 12.1% (8.5–14.9) | 0.1 s |
+| SenseVoice, ~10 s blocks + onset fix | 2.1% (1.7–2.5) | 1.4% (0.7–2.0) | 12.0% (10.6–14.9) | 0.1 s |
+| **Qwen3-ASR, ~10 s blocks + onset fix (default)** | **0.9% (0.2–1.7)** | **0.7% (0.0–1.4)** | **4.9% (2.1–10.6)** | 0.6 s |
+
+The set is small (27 clips, only 3 of them mixed), so read these as a direction, not as
+precise figures.
+
+TTS is much cleaner than a real voice, so real-world error rates are higher; with
+`SAVE_RECORDINGS = True` you can add your own clips to `bench/data/refs.tsv`.
 
 ## License
 

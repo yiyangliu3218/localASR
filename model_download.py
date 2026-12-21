@@ -90,6 +90,15 @@ def ensure_model_dir(models_dir: str, name: str) -> str:
     return target
 
 
+def ensure_engine_models(cfg) -> None:
+    """Downloads everything the configured engine (plus the VAD) needs."""
+    names = {"sensevoice": cfg.SENSEVOICE_MODEL, "qwen3-asr": cfg.QWEN3_ASR_MODEL,
+             "funasr-nano": cfg.FUNASR_NANO_MODEL}
+    if cfg.ENGINE in names:
+        ensure_model_dir(cfg.MODELS_DIR, names[cfg.ENGINE])
+    ensure_file(cfg.MODELS_DIR, SILERO_VAD)
+
+
 def ensure_file(models_dir: str, name: str) -> str:
     target = os.path.join(models_dir, name)
     if os.path.isfile(target):

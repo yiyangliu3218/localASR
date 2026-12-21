@@ -9,6 +9,9 @@ import fcntl
 import os
 import threading
 import time
+import wave
+
+import numpy as np
 
 import rumps
 from AppKit import NSApplication, NSApplicationActivationPolicyAccessory, NSEvent
@@ -149,6 +152,23 @@ class DictationApp(rumps.App):
         self.menu.add(rumps.MenuItem("按住 Fn 说话，松开自动输入到光标处"))
         mode = "实时分段" if self._vad_factory else "整段"
         self.menu.add(rumps.MenuItem(f"引擎: {self.transcriber.backend.name} ({mode})"))
+        self._add_engine_menu()
+
+    def _add_engine_menu(self):
+        if not config.MENU_ENGINES:
+            return
+        self.menu.add(rumps.separator)
+        for key, label in config.MENU_ENGINES.items():
+            item = rumps.MenuItem(label, callback=lambda sender, k=key: self._on_pick_engine(k))
+            item.state = int(key == config.ENGINE)
+            self.menu.add(item)
+
+    def _on_pick_engine(self, engine):
+        if engine == config.ENGINE and self.transcriber is not None:
+            return
+        print(f"[app] switching engine to {engine!r}", flush=True)
+        config.save_setting("ENGINE", engine)
+        self._on_reload_model(None)
 
     def _show_model_error(self, message: str):
         self._model_error = message
@@ -157,12 +177,14 @@ class DictationApp(rumps.App):
         self.menu.add(rumps.MenuItem("模型加载失败"))
         self.menu.add(rumps.MenuItem("查看错误", callback=self._on_view_model_error))
         self.menu.add(rumps.MenuItem("重新加载模型", callback=self._on_reload_model))
+        self._add_engine_menu()
 
     def _on_view_model_error(self, sender):
         rumps.alert("模型加载失败", self._model_error or "未知错误")
 
     def _on_reload_model(self, sender):
-        self.transcriber = None
+        with self._model_lock:  # don't drop a model while it is still decoding
+            self.transcriber = None
         self._model_error = None
         self.title = ICON_LOADING
         self.menu.clear()
@@ -184,6 +206,8 @@ class DictationApp(rumps.App):
 
     def _transcribe(self, audio):
         with self._model_lock:
+            if self.transcriber is None:  # engine is being switched / reloaded
+                return ""
             return self.transcriber.transcribe(audio)
 
     def _type_phrase_live(self, text):
@@ -261,9 +285,12 @@ class DictationApp(rumps.App):
             )
             print(
                 f"[诊断] 录音 {session.samples_fed / config.SAMPLE_RATE:.1f}s, "
-                f"峰值音量 {session.peak:.3f}, 语音段 {session.segments}, 文字: {text!r}",
+                f"峰值音量 {session.peak:.3f}, 语音段 {session.segments}, "
+                f"识别块 {session.blocks}, 文字: {text!r}",
                 flush=True,
             )
+            if session.recorded:
+                save_recording(session.recorded, text)
             if not text.strip():
                 result = "nothing_heard"
         except Exception as exc:  # never leave the icon stuck on ⌛
@@ -280,7 +307,28 @@ class DictationApp(rumps.App):
             notify("语音转文字", "未找到可编辑光标", "已尝试输入，同时也复制到了剪贴板 (Cmd+V) 备用")
 
 
+def save_recording(chunks, text, directory=None):
+    """Writes one dictation as <timestamp>.wav plus its text to <timestamp>.txt."""
+    directory = directory or config.RECORDINGS_DIR
+    try:
+        os.makedirs(directory, exist_ok=True)
+        stem = os.path.join(directory, time.strftime("%Y%m%d-%H%M%S"))
+        pcm = (np.clip(np.concatenate(chunks), -1, 1) * 32767).astype(np.int16)
+        with wave.open(stem + ".wav", "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(config.SAMPLE_RATE)
+            w.writeframes(pcm.tobytes())
+        with open(stem + ".txt", "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        return stem
+    except Exception as exc:  # diagnostics only; never break dictation
+        print(f"[app] could not save recording: {exc!r}", flush=True)
+
+
 REOPEN_NOTIFICATION = "local.localasr.reopen"
+
+
 def request_permissions():
     """Asks macOS for the permissions the Fn listener needs. Each call shows the
     system prompt (only while the permission is missing) and adds LocalASR to the

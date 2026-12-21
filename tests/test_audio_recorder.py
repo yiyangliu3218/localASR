@@ -54,3 +54,14 @@ def test_mic_open_failure_leaves_recorder_reusable(rec):
     rec.start()  # must not be stuck in "recording"
     rec._callback(block(10), 10, None, None)
     assert rec.stop().shape == (10,)
+
+
+def test_mic_open_retries_after_device_rescan(rec):
+    sd = rec._fake_sd
+    good = mock.Mock()
+    sd.InputStream.side_effect = [RuntimeError("Internal PortAudio error -9986"), good]
+    rec.start()
+    sd._terminate.assert_called_once()
+    sd._initialize.assert_called_once()
+    good.start.assert_called_once()
+    rec.stop()
